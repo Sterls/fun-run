@@ -36,8 +36,29 @@ Grab the glowing `?` boxes. Racers further back get better items.
 - Synthwave parallax background, particles, squash-and-stretch animation and screen shake
 - Synthesized sound effects (Web Audio, no asset files)
 - Responsive layout with touch controls for phones in portrait and landscape
+- Real-time multiplayer in private rooms for up to 4 players (optional, via Supabase)
 - A daily challenge track with an online leaderboard (optional, via Supabase)
 - Your name, color, difficulty and win record are saved locally
+
+## Race friends (real-time multiplayer)
+
+Open **👥 Race friends** to create a private room, then share the 5-letter code or the invite link (`…?room=CODE`). Up to 4 people can race together, and empty spots are filled with computer racers. The first person in the room is the host and starts each race; if the host leaves, the next player takes over.
+
+How it works:
+
+- Rooms use [Supabase Realtime](https://supabase.com/docs/guides/realtime) channels named `neonsprint:room:<CODE>`, with *broadcast* for game messages and *presence* for who's in the room. **No database tables are needed.**
+- Each player's device runs their own racer and sends its position 8 times a second; other players are drawn from those updates, smoothed out. The host also runs the computer racers.
+- Zaps and mines are sent as events, and each device applies hits to its own racer.
+- Online races can't be paused, because the race keeps going for everyone else.
+
+Notes:
+
+- It uses the same `config.js` as the leaderboard. Realtime channels must allow public access, which is the default. If you've turned on *"Allow public access" → off* / private-only channels under **Realtime → Settings**, rooms won't connect.
+- Each device reports its own position, so a modified client could cheat. That's fine for playing with friends, but not for competitive play.
+- Each racer's updates count toward your Supabase Realtime message quota. A 4-player race is roughly 3,000–4,000 messages, so keep an eye on the usage page. `NET_HZ` in `game.js` controls the update rate.
+- The Supabase client library is bundled in `vendor/` (supabase-js 2.120.0, MIT license) and only loads when someone opens multiplayer.
+
+For local development without Supabase, add `?net=local` to the URL: rooms then work between tabs of the same browser.
 
 ## Daily challenge and leaderboard
 
@@ -72,5 +93,7 @@ The site is static files, so any static host works:
 - `index.html`: page structure and UI overlays
 - `style.css`: UI styling
 - `game.js`: game engine (track generation, physics, AI, rendering, input, audio, leaderboard client)
-- `config.js`: Supabase URL and public key for the leaderboard
+- `net.js`: multiplayer room connection (Supabase Realtime, or same-browser tabs with `?net=local`)
+- `config.js`: Supabase URL and public key (leaderboard and multiplayer)
+- `vendor/`: bundled supabase-js browser build and its license
 - `supabase/neonsprint_leaderboard.sql`: database schema

@@ -65,6 +65,7 @@
       </div>
 
       <button id="btnStart" class="primary">RACE ▶</button>
+      <button id="btnFriends" class="ghost hidden">👥 Race friends</button>
       <button id="btnBoard" class="ghost hidden">🏆 Today's leaderboard</button>
       <div class="stats" id="stats"></div>
 
@@ -96,6 +97,33 @@
     </div>
   </div>
 
+  <!-- Multiplayer lobby -->
+  <div id="lobby" class="overlay hidden">
+    <div class="panel">
+      <h2>👥 Race friends</h2>
+      <div id="lobbyJoin" class="stack">
+        <p class="tag">Create a private room and share the code, or join a friend's room. Up to 4 players; empty spots get computer racers.</p>
+        <button id="btnCreateRoom" class="primary">Create a room</button>
+        <div class="or"><span>or join with a code</span></div>
+        <div class="joinrow">
+          <input id="roomInput" maxlength="5" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+          <button id="btnJoinRoom" class="ghost">Join</button>
+        </div>
+      </div>
+      <div id="lobbyRoom" class="stack hidden">
+        <div class="roomcode">
+          <span>Room code</span>
+          <b id="roomCode"></b>
+          <button id="btnCopyLink" class="ghost small">Copy invite link</button>
+        </div>
+        <div id="lobbyPlayers" class="board"></div>
+        <button id="btnLobbyStart" class="primary">Start race ▶</button>
+      </div>
+      <small id="lobbyNote" class="note center"></small>
+      <button id="btnLobbyLeave" class="ghost">Leave</button>
+    </div>
+  </div>
+
   <!-- Leaderboard -->
   <div id="boardOverlay" class="overlay hidden">
     <div class="panel">
@@ -109,6 +137,7 @@
   <button id="btnMute" class="icon-btn corner" aria-label="Toggle sound">🔊</button>
 
   <script src="config.js"></script>
+  <script src="net.js"></script>
   <script src="game.js"></script>
 </body>
 </html>

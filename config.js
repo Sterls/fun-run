@@ -1,4 +1,5 @@
-// Leaderboard settings. Leave both empty to play without a leaderboard.
+// Supabase settings for the leaderboard and multiplayer rooms.
+// Leave both empty to play offline (no leaderboard, no "Race friends").
 //
 // Find these in Supabase under Project Settings -> API (or "API Keys"):
 //   supabaseUrl:     the Project URL, e.g. https://abcdefgh.supabase.co

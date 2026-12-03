@@ -341,3 +341,29 @@ kbd {
 .board .diff { font-size: 11px; color: var(--muted); font-weight: 500; }
 .board .time { font-variant-numeric: tabular-nums; }
 .board .msg { text-align: center; color: var(--muted); font-size: 13px; padding: 8px; }
+
+/* ---------- Multiplayer lobby ---------- */
+.stack { display: flex; flex-direction: column; gap: 12px; }
+.note.center { text-align: center; }
+.or { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.12em; }
+.or::before, .or::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+.joinrow { display: flex; gap: 8px; }
+.joinrow input {
+  flex: 1; min-width: 0;
+  font-size: 22px; font-weight: 800; letter-spacing: 0.3em; text-align: center; text-transform: uppercase;
+}
+.joinrow button { padding: 0 22px; }
+.roomcode {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  padding: 14px; border-radius: 16px;
+  background: rgba(255, 255, 255, 0.05); border: 1px dashed rgba(255, 255, 255, 0.2);
+}
+.roomcode span { font-size: 12px; text-transform: uppercase; letter-spacing: 0.12em; color: var(--muted); }
+.roomcode b {
+  font-size: 40px; letter-spacing: 0.25em; padding-left: 0.25em;
+  background: linear-gradient(90deg, var(--cyan), var(--pink));
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  user-select: all; -webkit-user-select: all;
+}
+button.ghost.small { font-size: 13px; padding: 8px 14px; letter-spacing: 0.04em; }
+button.primary:disabled { filter: grayscale(0.8) brightness(0.7); cursor: default; box-shadow: none; }

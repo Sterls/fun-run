@@ -267,6 +267,7 @@ function makeRacer(opts) {
     x: opts.x, y: 520 - R_SIZE, w: R_SIZE, h: R_SIZE,
     vx: 0, vy: 0,
     onGround: true, coyote: 0, jumpsLeft: 1,
+    id: opts.id || '', remote: !!opts.remote, human: !!opts.human, left: false,
     name: opts.name, color: opts.color, isPlayer: !!opts.isPlayer,
     skill: opts.skill || 1, react: opts.react || 0, smart: opts.smart || 1,
     item: null, itemAge: 0, itemWait: 0,
@@ -279,19 +280,33 @@ function makeRacer(opts) {
   };
 }
 
-function newRace(withPlayer) {
-  const daily = withPlayer && settings.trackMode === 'daily' ? todayUTC() : null;
-  const seed = window.__forceSeed ?? (daily ? dailySeed(daily) : (Math.random() * 1e9) | 0);
+// `net` (multiplayer only): { seed, difficulty, slots: [{ id, name, color, kind: 'human'|'bot', skill }] }
+function newRace(withPlayer, net = null) {
+  const daily = withPlayer && !net && settings.trackMode === 'daily' ? todayUTC() : null;
+  const seed = net ? net.seed : window.__forceSeed ?? (daily ? dailySeed(daily) : (Math.random() * 1e9) | 0);
   const track = generateTrack(seed);
   const diff = DIFFICULTY[settings.difficulty] || DIFFICULTY.normal;
   const names = BOT_NAMES.slice().sort(() => Math.random() - 0.5);
   const botColors = COLORS.map((_, i) => i).filter((i) => !withPlayer || i !== settings.color).sort(() => Math.random() - 0.5);
   const racers = [];
   const lanes = [0, 46, 92, 138];
-  for (let i = 0; i < 4; i++) {
+  if (net) {
+    const nd = DIFFICULTY[net.difficulty] || DIFFICULTY.normal;
+    net.slots.forEach((sl, i) => {
+      const isPlayer = sl.id === mp.me.id;
+      racers.push(makeRacer({
+        x: lanes[i % lanes.length], id: sl.id, name: sl.name, color: COLORS[sl.color] || COLORS[0],
+        isPlayer, human: sl.kind === 'human',
+        // Host simulates the computer racers; everyone simulates only their own racer.
+        remote: !isPlayer && !(sl.kind === 'bot' && mp.isHost),
+        skill: sl.skill || 1, react: nd.react, smart: nd.smart,
+      }));
+    });
+  }
+  for (let i = 0; i < 4 && !net; i++) {
     const isPlayer = withPlayer && i === 1;
     const r = makeRacer({
-      x: lanes[i],
+      x: lanes[i], id: isPlayer ? 'me' : `bot${i}`,
       name: isPlayer ? (settings.name || 'You') : names[i],
       color: isPlayer ? COLORS[settings.color] : COLORS[botColors[i % botColors.length]],
       isPlayer,
@@ -304,9 +319,9 @@ function newRace(withPlayer) {
   race = {
     seed, daily, track, racers, mines: [],
     time: 0, countdown: withPlayer ? 3.6 : 0.5, started: false,
-    finishCount: 0, endTimer: -1, withPlayer,
+    finishCount: 0, endTimer: -1, withPlayer, net: !!net,
   };
-  player = withPlayer ? racers[1] : null;
+  player = withPlayer ? racers.find((r) => r.isPlayer) || null : null;
   particles = []; floaters = []; bolts = [];
   const focus = player || racers[0];
   cam.x = focus.x - viewW * 0.3;
@@ -397,16 +412,19 @@ function useItem(r) {
     r.shield = 7; if (r.isPlayer) Sound.shield();
     ring(cx, cy, '#7dd3fc');
   } else if (it === 'mine') {
-    race.mines.push({ x: r.x - 26, y: r.y + r.h - 20, w: 22, h: 20, vy: 0, owner: r, arm: 0.6, t: 0 });
+    const m = { id: `${mp ? mp.me.id : 'l'}-${mineSeq++}`, x: r.x - 26, y: r.y + r.h - 20, w: 22, h: 20, vy: 0, owner: r, arm: 0.6, t: 0 };
+    race.mines.push(m);
+    if (race.net) mpSend('mine', { id: m.id, x: Math.round(m.x), y: Math.round(m.y), o: r.id });
     if (r.isPlayer) Sound.tone(300, 0.1, 'square', 0.05);
   } else if (it === 'zap') {
     let any = false;
     for (const o of race.racers) {
       if (o === r || o.finished || o.x <= r.x) continue;
       bolts.push({ x: o.x + o.w / 2, y: o.y + o.h / 2, t: 0.35, seed: Math.random() * 1000 });
-      hit(o, 1.1, 'zap');
+      if (!o.remote) hit(o, 1.1, 'zap');   // remote racers apply the hit on their own device
       any = true;
     }
+    if (race.net) mpSend('zap', { f: r.id, x: Math.round(r.x) });
     if (any || r.isPlayer) Sound.zap();
     if (player && player !== r && bolts.length) cam.shake = Math.max(cam.shake, 6);
     if (r.isPlayer && !any) toast('Nobody ahead to zap!');
@@ -515,7 +533,7 @@ function updateRacer(r, dt) {
 
   // Horizontal speed: auto-run
   let target = RUN_SPEED * r.skill * (r.boost > 0 ? BOOST_MULT : 1);
-  if (!r.isPlayer && player && !r.finished) {
+  if (!r.isPlayer && player && !r.finished && !race.net) {
     // Gentle rubber-banding so races stay close
     target *= 1 + clamp((player.x - r.x) / 4000, -0.05, 0.07);
   }
@@ -563,6 +581,7 @@ function updateRacer(r, dt) {
     if (m.arm > 0 && m.owner === r) continue;
     if (overlap(r, m)) {
       race.mines.splice(i, 1);
+      if (race.net) mpSend('mineHit', { id: m.id });
       burst(m.x + m.w / 2, m.y + m.h / 2, 26, '#f97316');
       if (player && Math.abs(m.x - player.x) < viewW) Sound.boom();
       if (r.isPlayer) cam.shake = 14;
@@ -581,18 +600,30 @@ function updateRacer(r, dt) {
 
   // Finish line
   if (!r.finished && r.x + r.w >= t.finishX) {
-    r.finished = true;
-    r.place = ++race.finishCount;
-    r.time = race.time;
+    markFinished(r, race.time);
+    if (race.net) mpSend('finish', { id: r.id, time: r.time });
     burst(t.finishX, r.y, 30, r.color.body);
     if (r.isPlayer) {
+      if (race.net) mpSetStatus('done');
       Sound.finish();
       race.endTimer = 3.5;
       toast(`${r.place}${ordinal(r.place)} place!`);
     }
   }
 
-  // Visual bookkeeping
+  animate(r, dt);
+}
+
+// Places are decided by finish time (finish messages from other players can arrive late)
+function markFinished(r, time) {
+  r.finished = true;
+  r.time = time;
+  const done = race.racers.filter((o) => o.finished).sort((a, b) => a.time - b.time);
+  done.forEach((o, i) => { o.place = i + 1; });
+  race.finishCount = done.length;
+}
+
+function animate(r, dt) {
   r.phase += dt * (6 + Math.abs(r.vx) / 40);
   r.blink -= dt; if (r.blink < -0.12) r.blink = rand(2, 5);
   if (r.boost > 0) {
@@ -632,12 +663,15 @@ function update(dt) {
     if (input.jumpBuf > 0 && doJump(player)) input.jumpBuf = 0;
     if (!input.jumpHeld && player.vy < -430 && !player.onGround) player.vy = -430;
     if (input.itemPressed) { useItem(player); input.itemPressed = false; }
+    if (window.__autopilot && !player.finished) botThink(player, dt);   // automated tests only
   }
 
   for (const r of race.racers) {
+    if (r.remote) { updateRemote(r, dt); continue; }
     if (!r.isPlayer) botThink(r, dt);
     updateRacer(r, dt);
   }
+  if (race.net) mpTick(dt);
 
   // Mines fall onto ground
   for (const m of race.mines) {
@@ -664,9 +698,9 @@ function update(dt) {
   if (race.withPlayer) {
     if (race.endTimer > 0) {
       race.endTimer -= dt;
-      if (race.endTimer <= 0 || race.finishCount === race.racers.length) {
-        if (race.finishCount === race.racers.length || race.endTimer <= 0) showResults();
-      }
+      // Online, only wait for the humans who are still in the race
+      const waiting = race.racers.some((r) => !r.finished && !r.left && (!race.net || r.human));
+      if (race.endTimer <= 0 || !waiting) showResults();
     }
   } else if (race.finishCount >= 1 && race.racers.every((r) => r.finished || r.x > t.finishX + 600) || race.time > 70) {
     newRace(false);
@@ -922,6 +956,7 @@ function drawTrack(time) {
 }
 
 function drawRacer(r, time) {
+  if (r.left) ctx.globalAlpha = 0.3;
   if (r.invuln > 0 && r.stun <= 0 && Math.floor(time * 20) % 2 === 0) ctx.globalAlpha = 0.45;
   const cx = r.x + r.w / 2, by = r.y + r.h;
   const air = !r.onGround;
@@ -1081,12 +1116,19 @@ function render(time) {
   // Off-screen indicators for rivals ahead/behind
   if (player) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const marks = [];
     for (const r of race.racers) {
-      if (r === player) continue;
+      if (r === player || r.left) continue;
       const sxp = (r.x - cam.x) * scale;
       if (sxp > -20 && sxp < cssW + 20) continue;
-      const right = sxp > cssW;
-      const sy = clamp((r.y + r.h / 2 - cam.y) * scale, 90, cssH - 130);
+      marks.push({ r, right: sxp > cssW, sy: clamp((r.y + r.h / 2 - cam.y) * scale, 90, cssH - 130) });
+    }
+    // Stack markers on the same side so labels don't overlap
+    for (const side of [false, true]) {
+      const list = marks.filter((m) => m.right === side).sort((a, b) => a.sy - b.sy);
+      for (let i = 1; i < list.length; i++) list[i].sy = Math.max(list[i].sy, list[i - 1].sy + 40);
+    }
+    for (const { r, right, sy } of marks) {
       const ex = right ? cssW - 18 : 18;
       ctx.fillStyle = r.color.body;
       ctx.beginPath();
@@ -1119,6 +1161,7 @@ function updateCamera(dt) {
 // ---------------------------------------------------------------------------
 const ui = {
   hud: $('#hud'), controls: $('#controls'), menu: $('#menu'), pause: $('#pause'), results: $('#results'),
+  lobby: $('#lobby'),
   posNum: $('#posNum'), posSuf: $('#posSuf'), posOf: $('#posOf'), pos: $('#pos'), timer: $('#timer'),
   dots: $('#dots'), itemIcon: $('#itemIcon'), btnItem: $('#btnItem'), countdown: $('#countdown'), toast: $('#toast'),
 };
@@ -1172,6 +1215,7 @@ function updateHud(dt) {
 function setScreen(name) {
   ui.menu.classList.toggle('hidden', name !== 'menu');
   ui.results.classList.toggle('hidden', name !== 'results');
+  ui.lobby.classList.toggle('hidden', name !== 'lobby');
   ui.pause.classList.add('hidden');
   const racing = name === 'race';
   ui.hud.classList.toggle('hidden', !racing);
@@ -1193,8 +1237,6 @@ function startRace() {
 function showResults() {
   if (mode !== 'race') return;
   mode = 'results';
-  // Rank unfinished racers by distance
-  const list = race.racers.slice().sort((a, b) => (ahead(a, b) ? -1 : ahead(b, a) ? 1 : 0));
   const me = rankOf(player);
   record.races++;
   if (me === 1) record.wins++;
@@ -1202,18 +1244,26 @@ function showResults() {
   localStorage.setItem('neonsprint.record', JSON.stringify(record));
 
   $('#resultTitle').textContent = me === 1 ? '🏆 You win!' : me <= 3 ? `${me}${ordinal(me)} place, nice!` : 'Better luck next time';
+  $('#btnAgain').textContent = race.net ? 'Back to lobby ▶' : 'Race again ▶';
+  $('#btnMenu').textContent = race.net ? 'Leave room' : 'Menu';
+  renderStandings(true);
+  setScreen('results');
+  submitDaily(me);
+}
+
+function renderStandings(animate) {
+  const list = race.racers.slice().sort((a, b) => (ahead(a, b) ? -1 : ahead(b, a) ? 1 : 0));
   const ol = $('#standings'); ol.innerHTML = '';
   list.forEach((r, i) => {
     const li = document.createElement('li');
     if (r.isPlayer) li.className = 'me';
-    li.style.animationDelay = `${i * 0.08}s`;
-    const time = r.finished ? fmtTime(r.time) : `${Math.max(0, Math.round((race.track.finishX - r.x) / 50))}m left`;
+    li.style.animationDelay = animate ? `${i * 0.08}s` : '0s';
+    if (!animate) li.style.animation = 'none';
+    const time = r.finished ? fmtTime(r.time) : r.left ? 'left' : `${Math.max(0, Math.round((race.track.finishX - r.x) / 50))}m left`;
     li.innerHTML = `<span class="place">${i + 1}${ordinal(i + 1)}</span><span class="dot" style="background:${r.color.body}"></span><span></span><span class="time">${time}</span>`;
     li.children[2].textContent = r.name + (r.isPlayer && r.name !== 'You' ? ' (you)' : '');
     ol.appendChild(li);
   });
-  setScreen('results');
-  submitDaily(me);
 }
 
 async function submitDaily(place) {
@@ -1267,9 +1317,13 @@ function goMenu() {
   renderStats();
 }
 
+const pauseOpen = () => !ui.pause.classList.contains('hidden');
 function setPaused(p) {
   if (mode !== 'race') return;
-  paused = p;
+  $('#pause h2').textContent = race.net ? 'Race in progress' : 'Paused';
+  $('#btnResume').textContent = race.net ? 'Back to race' : 'Resume';
+  $('#btnQuit').textContent = race.net ? 'Leave race' : 'Quit to menu';
+  paused = race.net ? false : p;    // online races keep running
   ui.pause.classList.toggle('hidden', !p);
 }
 
@@ -1315,16 +1369,330 @@ function buildMenu() {
   $('#btnBoard').onclick = openBoard;
   $('#btnBoardClose').onclick = () => $('#boardOverlay').classList.add('hidden');
   $('#btnStart').onclick = startRace;
-  $('#btnAgain').onclick = startRace;
-  $('#btnMenu').onclick = goMenu;
+  $('#btnAgain').onclick = () => (race && race.net && mp ? goLobby() : startRace());
+  $('#btnMenu').onclick = () => { if (mp) leaveRoom(); goMenu(); };
   $('#btnResume').onclick = () => setPaused(false);
-  $('#btnQuit').onclick = goMenu;
-  $('#btnPause').onclick = () => setPaused(!paused);
+  $('#btnQuit').onclick = () => {
+    if (race && race.net && mp) { mpSend('quit', {}); goLobby(); } else goMenu();
+  };
+  $('#btnPause').onclick = () => setPaused(!pauseOpen());
+  buildLobby();
   const mute = $('#btnMute');
   const syncMute = () => { mute.textContent = Sound.muted ? '🔇' : '🔊'; };
   syncMute();
   mute.onclick = () => { Sound.init(); Sound.muted = !Sound.muted; localStorage.setItem('neonsprint.muted', Sound.muted ? '1' : '0'); syncMute(); mute.blur(); };
   renderStats();
+}
+
+// ---------------------------------------------------------------------------
+// Multiplayer: private rooms (see net.js for the transport)
+// ---------------------------------------------------------------------------
+const NET_HZ = 8;           // position updates per second (keeps Supabase message use low)
+const MAX_HUMANS = 4;
+let mp = null;              // { room, code, me, peers, isHost, sendT, status, starting }
+let mineSeq = 0;
+
+function mpSend(type, data) { if (mp && mp.room) mp.room.send(type, data); }
+function findRacer(id) { return race ? race.racers.find((r) => r.id === id) : null; }
+
+function mpSetStatus(st) {
+  if (!mp) return;
+  mp.status[mp.me.id] = st;
+  mpSend('status', { s: st });
+  renderLobby();
+}
+
+// Send our own racer (and, on the host, the computer racers)
+function mpTick(dt) {
+  if (!mp) return;
+  mp.sendT += dt;
+  if (mp.sendT < 1 / NET_HZ) return;
+  mp.sendT = 0;
+  const rs = race.racers.filter((r) => !r.remote && !r.left).map((r) => ({
+    i: r.id, x: Math.round(r.x), y: Math.round(r.y), vx: Math.round(r.vx), vy: Math.round(r.vy),
+    g: r.onGround ? 1 : 0, b: +r.boost.toFixed(2), sh: +r.shield.toFixed(1), st: +r.stun.toFixed(2), it: r.item || 0,
+  }));
+  if (rs.length) mpSend('state', { r: rs });
+}
+
+// Draw other players from their latest update, projected forward and smoothed
+function updateRemote(r, dt) {
+  const n = r.net;
+  if (n && !r.left) {
+    const age = Math.min((performance.now() - n.t) / 1000, 0.5);
+    const tx = n.x + n.vx * age;
+    const ya = n.g ? 0 : Math.min(age, 0.15);
+    const ty = n.y + n.vy * ya + 0.5 * GRAVITY * ya * ya;
+    if (Math.abs(tx - r.x) > 400 || Math.abs(ty - r.y) > 400) { r.x = tx; r.y = ty; }
+    else { const k = 1 - Math.pow(0.0001, dt); r.x = lerp(r.x, tx, k); r.y = lerp(r.y, ty, k); }
+    r.vx = n.vx; r.vy = n.vy; r.onGround = n.g;
+  }
+  r.boost = Math.max(0, r.boost - dt);
+  r.shield = Math.max(0, r.shield - dt);
+  r.stun = Math.max(0, r.stun - dt);
+  r.squash *= Math.pow(0.0005, dt);
+  animate(r, dt);
+}
+
+function mpOnMessage(type, d, from) {
+  if (!mp || !d) return;
+  if (type === 'status') { mp.status[from] = d.s; renderLobby(); return; }
+  if (type === 'start') {
+    if (mode === 'race' && player && !player.finished) return;   // still busy with a race
+    if (!Array.isArray(d.slots) || !d.slots.some((sl) => sl.id === mp.me.id)) {
+      setLobbyNote('A race started without you (room full). You\'ll be in the next one.');
+      return;
+    }
+    startNetRace(d);
+    return;
+  }
+  if (!race || !race.net) return;
+  if (type === 'state') {
+    for (const s of d.r || []) {
+      const r = findRacer(s.i);
+      if (!r || !r.remote) continue;
+      r.net = { x: s.x, y: s.y, vx: s.vx, vy: s.vy, g: !!s.g, t: performance.now() };
+      r.boost = s.b || 0; r.shield = s.sh || 0; r.stun = s.st || 0; r.item = s.it || null;
+    }
+  } else if (type === 'zap') {
+    let any = false;
+    for (const o of race.racers) {
+      if (o.id === d.f || o.finished || o.left || o.x <= d.x) continue;
+      bolts.push({ x: o.x + o.w / 2, y: o.y + o.h / 2, t: 0.35, seed: Math.random() * 1000 });
+      if (!o.remote) hit(o, 1.1, 'zap');
+      any = true;
+    }
+    if (any) Sound.zap();
+    if (player && !player.remote && !player.finished && player.x > d.x) cam.shake = Math.max(cam.shake, 6);
+  } else if (type === 'mine') {
+    race.mines.push({ id: d.id, x: d.x, y: d.y, w: 22, h: 20, vy: 0, owner: findRacer(d.o), arm: 0.6, t: 0 });
+  } else if (type === 'mineHit') {
+    const i = race.mines.findIndex((m) => m.id === d.id);
+    if (i >= 0) {
+      const m = race.mines[i];
+      race.mines.splice(i, 1);
+      burst(m.x + m.w / 2, m.y + m.h / 2, 26, '#f97316');
+      if (player && Math.abs(m.x - player.x) < viewW) Sound.boom();
+    }
+  } else if (type === 'finish') {
+    const r = findRacer(d.id);
+    if (r && !r.finished && typeof d.time === 'number') {
+      markFinished(r, d.time);
+      burst(race.track.finishX, r.y, 30, r.color.body);
+      if (mode === 'results') renderStandings(false);
+    }
+  } else if (type === 'quit') {
+    const r = findRacer(from);
+    if (r && !r.finished && !r.left) { r.left = true; toast(`${r.name} left the race`); }
+    if (mode === 'results') renderStandings(false);
+  }
+}
+
+function mpOnPeers(list) {
+  if (!mp) return;
+  const seen = new Set();
+  const peers = list.filter((p) => p && p.id && !seen.has(p.id) && seen.add(p.id))
+    .sort((a, b) => (a.joinedAt - b.joinedAt) || (a.id < b.id ? -1 : 1));
+  const before = new Set(mp.peers.map((p) => p.id));
+  const wasHost = mp.isHost;
+  mp.peers = peers;
+  mp.isHost = peers.length > 0 && peers[0].id === mp.me.id;
+
+  // Too many people: the latest arrivals can't play
+  const myIndex = peers.findIndex((p) => p.id === mp.me.id);
+  if (myIndex >= MAX_HUMANS && !(race && race.net && player)) {
+    leaveRoom();
+    setLobbyNote('That room is full (4 players).');
+    renderLobby();
+    return;
+  }
+  // Tell newcomers what we're doing
+  if (peers.some((p) => !before.has(p.id) && p.id !== mp.me.id)) mpSend('status', { s: mp.status[mp.me.id] || 'lobby' });
+
+  if (race && race.net) {
+    for (const r of race.racers) {
+      if (r.human && !r.isPlayer && !r.finished && !r.left && !peers.some((p) => p.id === r.id)) {
+        r.left = true;
+        toast(`${r.name} disconnected`);
+      }
+    }
+    // Host left mid-race: the new host takes over the computer racers
+    if (mp.isHost && !wasHost) {
+      for (const r of race.racers) {
+        if (r.human || !r.remote) continue;
+        r.remote = false;
+        r.safe = race.track.solids.filter((s) => s.kind === 'ground' && s.x <= r.x).pop() || race.track.solids[0];
+        r.safeX = r.x;
+      }
+    }
+    if (mode === 'results') renderStandings(false);
+  }
+  renderLobby();
+}
+
+function startNetRace(d) {
+  Sound.init();
+  mode = 'race'; paused = false; lastHud = {};
+  for (const sl of d.slots) if (sl.kind === 'human') mp.status[sl.id] = 'racing';
+  newRace(true, d);
+  buildDots();
+  setScreen('race');
+}
+
+// Each player keeps their chosen color unless someone who joined earlier already has it
+function resolveColors(peers, used) {
+  return peers.map((p) => {
+    let c = Number.isInteger(p.color) && p.color >= 0 && p.color < COLORS.length ? p.color : 0;
+    if (used.has(c)) c = COLORS.findIndex((_, i) => !used.has(i));
+    used.add(c);
+    return c;
+  });
+}
+
+function hostStart() {
+  if (!mp || !mp.isHost) return;
+  const used = new Set();
+  const freeColor = () => COLORS.findIndex((_, i) => !used.has(i));
+  const humans = mp.peers.slice(0, MAX_HUMANS);
+  const colors = resolveColors(humans, used);
+  const slots = humans.map((p, i) => ({ id: p.id, name: String(p.name || 'Racer').slice(0, 12), color: colors[i], kind: 'human' }));
+  const names = BOT_NAMES.slice().sort(() => Math.random() - 0.5);
+  const diff = DIFFICULTY[settings.difficulty] || DIFFICULTY.normal;
+  while (slots.length < 4) {
+    const c = freeColor(); used.add(c);
+    slots.push({ id: `bot${slots.length}`, name: names[slots.length], color: c, kind: 'bot', skill: +(diff.skill * rand(0.97, 1.02)).toFixed(3) });
+  }
+  const payload = { seed: (Math.random() * 1e9) | 0, difficulty: settings.difficulty, slots };
+  mpSend('start', payload);
+  startNetRace(payload);
+}
+
+function newPeerId() {
+  const a = new Uint8Array(8); crypto.getRandomValues(a);
+  return [...a].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function setRoomInUrl(code) {
+  const q = new URLSearchParams(location.search);
+  if (code) q.set('room', code); else q.delete('room');
+  const qs = q.toString();
+  history.replaceState(null, '', location.pathname + (qs ? `?${qs}` : '') + location.hash);
+}
+
+function inviteLink(code) {
+  const q = new URLSearchParams(location.search);
+  q.set('room', code);
+  return `${location.origin}${location.pathname}?${q.toString()}`;
+}
+
+async function enterRoom(code) {
+  if (mp) await leaveRoom();
+  settings.name = $('#nameInput').value.trim().slice(0, 12);
+  localStorage.setItem('neonsprint.name', settings.name);
+  const me = { id: newPeerId(), name: settings.name || 'Racer', color: settings.color, joinedAt: Date.now() };
+  const state = { code, me, peers: [], isHost: false, sendT: 0, status: { [me.id]: 'lobby' }, room: null, connecting: true };
+  mp = state;
+  setLobbyNote('Connecting…');
+  renderLobby();
+  const room = Net.open(code, me, {
+    onMessage: (t, d, f) => { if (mp === state) mpOnMessage(t, d, f); },
+    onPeers: (p) => { if (mp === state) mpOnPeers(p); },
+    onStatus: (st) => { if (mp === state && st !== 'SUBSCRIBED') setLobbyNote('Connection lost. Trying to reconnect…'); },
+  });
+  state.room = room;
+  try {
+    await room.connect();
+  } catch (err) {
+    console.warn(err);
+    if (mp === state) mp = null;
+    room.leave();
+    setLobbyNote('Couldn\'t connect to the room. Check your connection and try again.');
+    renderLobby();
+    return;
+  }
+  if (mp !== state) { room.leave(); return; }
+  state.connecting = false;
+  setRoomInUrl(code);
+  setLobbyNote('');
+  renderLobby();
+}
+
+async function leaveRoom() {
+  const state = mp;
+  mp = null;
+  setRoomInUrl(null);
+  if (state && state.room) await state.room.leave();
+}
+
+function setLobbyNote(text) { $('#lobbyNote').textContent = text; }
+
+function renderLobby() {
+  const inRoom = !!mp && !mp.connecting;
+  $('#lobbyJoin').classList.toggle('hidden', !!mp);
+  $('#lobbyRoom').classList.toggle('hidden', !inRoom);
+  $('#btnLobbyLeave').textContent = mp ? 'Leave room' : 'Back';
+  if (!inRoom) return;
+  $('#roomCode').textContent = mp.code;
+  const list = $('#lobbyPlayers');
+  list.innerHTML = '';
+  const colors = resolveColors(mp.peers.slice(0, MAX_HUMANS), new Set());
+  mp.peers.slice(0, MAX_HUMANS).forEach((p, i) => {
+    const row = document.createElement('div');
+    row.className = 'row' + (p.id === mp.me.id ? ' me' : '');
+    row.innerHTML = '<span class="rank"></span><span class="dot"></span><span class="name"></span><span class="diff"></span><span class="time"></span>';
+    row.children[0].textContent = `P${i + 1}`;
+    row.children[1].style.background = COLORS[colors[i]].body;
+    row.children[2].textContent = String(p.name || 'Racer').slice(0, 12) + (p.id === mp.me.id ? ' (you)' : '');
+    row.children[3].textContent = i === 0 ? '👑 host' : '';
+    row.children[4].textContent = mp.status[p.id] === 'racing' ? 'racing…' : '';
+    list.appendChild(row);
+  });
+  const bots = Math.max(0, 4 - Math.min(mp.peers.length, MAX_HUMANS));
+  const racing = mp.peers.some((p) => p.id !== mp.me.id && mp.status[p.id] === 'racing');
+  const start = $('#btnLobbyStart');
+  start.classList.toggle('hidden', !mp.isHost);
+  start.disabled = racing;
+  start.textContent = racing ? 'Waiting for racers to finish…' : 'Start race ▶';
+  $('#lobbyNote').textContent = mp.isHost
+    ? (mp.peers.length < 2 ? 'Share the code or invite link with friends.' : 'Everyone in? Start when ready.') + (bots ? ` ${bots} computer racer${bots > 1 ? 's' : ''} will join.` : '')
+    : 'Waiting for the host to start the race…';
+}
+
+function openLobby() {
+  settings.name = $('#nameInput').value.trim().slice(0, 12);
+  mode = mode === 'race' ? 'menu' : mode;
+  setScreen('lobby');
+  setLobbyNote('');
+  renderLobby();
+  if (!mp) setTimeout(() => $('#roomInput').focus(), 50);
+}
+
+function goLobby() {
+  mode = 'menu'; paused = false;
+  newRace(false);
+  setScreen('lobby');
+  mpSetStatus('lobby');
+}
+
+function joinFromInput() {
+  const code = Net.cleanCode($('#roomInput').value);
+  if (code.length !== 5) { setLobbyNote('Room codes are 5 characters.'); return; }
+  enterRoom(code);
+}
+
+function buildLobby() {
+  $('#btnFriends').classList.toggle('hidden', !Net.available);
+  $('#btnFriends').onclick = openLobby;
+  $('#btnCreateRoom').onclick = () => enterRoom(Net.newCode());
+  $('#btnJoinRoom').onclick = joinFromInput;
+  $('#roomInput').addEventListener('input', (e) => { e.target.value = Net.cleanCode(e.target.value); });
+  $('#btnLobbyStart').onclick = hostStart;
+  $('#btnLobbyLeave').onclick = async () => { await leaveRoom(); goMenu(); };
+  $('#btnCopyLink').onclick = async () => {
+    const link = inviteLink(mp.code);
+    try { await navigator.clipboard.writeText(link); setLobbyNote('Invite link copied!'); }
+    catch (e) { setLobbyNote(link); }
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1335,6 +1703,11 @@ function releaseJump() { input.jumpHeld = false; }
 function pressItem() { input.itemPressed = true; }
 
 window.addEventListener('keydown', (e) => {
+  if (!ui.lobby.classList.contains('hidden')) {
+    if (e.code === 'Enter' && e.target.id === 'roomInput') joinFromInput();
+    else if (e.code === 'Escape') $('#btnLobbyLeave').click();
+    return;
+  }
   if (e.target.tagName === 'INPUT') { if (e.code === 'Enter') startRace(); return; }
   const k = e.code;
   if (!$('#boardOverlay').classList.contains('hidden')) {
@@ -1348,12 +1721,13 @@ window.addEventListener('keydown', (e) => {
   } else if (k === 'KeyE' || k === 'ShiftLeft' || k === 'ShiftRight' || k === 'KeyX') {
     pressItem();
   } else if (k === 'Escape' || k === 'KeyP') {
-    setPaused(!paused);
+    setPaused(!pauseOpen());
   } else if (k === 'KeyM') {
     $('#btnMute').click();
   } else if (k === 'Enter') {
     e.preventDefault();
-    if (mode === 'results' || mode === 'menu') startRace();
+    if (mode === 'results') $('#btnAgain').click();
+    else if (mode === 'menu') startRace();
   }
 });
 window.addEventListener('keyup', (e) => {
@@ -1371,6 +1745,11 @@ bindHold($('#btnJump'), pressJump, releaseJump);
 bindHold($('#btnItem'), pressItem);
 canvas.addEventListener('pointerdown', (e) => { if (mode === 'race') { e.preventDefault(); pressJump(); } });
 canvas.addEventListener('pointerup', releaseJump);
+window.addEventListener('pagehide', () => {
+  if (!mp) return;
+  if (race && race.net && player && !player.finished) mpSend('quit', {});
+  mp.room.leave();
+});
 document.addEventListener('visibilitychange', () => { if (document.hidden) setPaused(true); });
 window.addEventListener('resize', resize);
 
@@ -1396,7 +1775,11 @@ resize();
 buildMenu();
 newRace(false);
 setScreen('menu');
+{
+  const code = Net.cleanCode(new URLSearchParams(location.search).get('room'));
+  if (code.length === 5 && Net.available) { openLobby(); enterRoom(code); }
+}
 requestAnimationFrame(frame);
 
 // Expose for debugging / automated tests
-window.__neon = { get race() { return race; }, get player() { return player; }, get mode() { return mode; }, input, update, startRace };
+window.__neon = { get race() { return race; }, get player() { return player; }, get mode() { return mode; }, get mp() { return mp; }, input, update, startRace };
