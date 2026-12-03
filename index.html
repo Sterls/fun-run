@@ -55,7 +55,17 @@
         </div>
       </div>
 
+      <div class="field">
+        <span>Track</span>
+        <div id="trackMode" class="seg">
+          <button data-t="daily" class="on">📅 Daily challenge</button>
+          <button data-t="random">🎲 Random</button>
+        </div>
+        <small id="trackNote" class="note"></small>
+      </div>
+
       <button id="btnStart" class="primary">RACE ▶</button>
+      <button id="btnBoard" class="ghost hidden">🏆 Today's leaderboard</button>
       <div class="stats" id="stats"></div>
 
       <div class="help">
@@ -80,13 +90,25 @@
     <div class="panel">
       <h2 id="resultTitle">Results</h2>
       <ol id="standings"></ol>
+      <div id="resultBoard" class="board hidden"></div>
       <button id="btnAgain" class="primary">Race again ▶</button>
       <button id="btnMenu" class="ghost">Menu</button>
     </div>
   </div>
 
+  <!-- Leaderboard -->
+  <div id="boardOverlay" class="overlay hidden">
+    <div class="panel">
+      <h2>🏆 Daily leaderboard</h2>
+      <p class="tag" id="boardDate"></p>
+      <div id="boardList" class="board"></div>
+      <button id="btnBoardClose" class="ghost">Close</button>
+    </div>
+  </div>
+
   <button id="btnMute" class="icon-btn corner" aria-label="Toggle sound">🔊</button>
 
+  <script src="config.js"></script>
   <script src="game.js"></script>
 </body>
 </html>

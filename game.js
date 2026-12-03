@@ -106,6 +106,79 @@ const Sound = {
 };
 
 // ---------------------------------------------------------------------------
+// Leaderboard (Supabase REST, no SDK). Tables are prefixed neonsprint_.
+// ---------------------------------------------------------------------------
+const DIFF_LABEL = { easy: 'Chill', normal: 'Normal', hard: 'Ruthless' };
+const todayUTC = () => new Date().toISOString().slice(0, 10);
+function dailySeed(date) {
+  let h = 2166136261;                       // FNV-1a
+  for (const ch of 'neonsprint:' + date) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+
+const Board = (() => {
+  const cfg = window.NEONSPRINT_CONFIG || {};
+  const url = String(cfg.supabaseUrl || '').trim().replace(/\/+$/, '');
+  const key = String(cfg.supabaseAnonKey || '').trim();
+  let cid = localStorage.getItem('neonsprint.cid');
+  if (!cid) {
+    cid = crypto.randomUUID ? crypto.randomUUID()
+      : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, (c) => (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16));
+    localStorage.setItem('neonsprint.cid', cid);
+  }
+  async function req(path, opts = {}) {
+    const headers = { apikey: key, 'Content-Type': 'application/json', ...(opts.headers || {}) };
+    // Legacy anon keys are JWTs and also go in Authorization; new publishable keys must not.
+    if (key.startsWith('eyJ')) headers.Authorization = `Bearer ${key}`;
+    const res = await fetch(`${url}/rest/v1/${path}`, { ...opts, headers });
+    if (!res.ok) throw new Error(`Leaderboard error ${res.status}: ${await res.text()}`);
+    return res;
+  }
+  const view = 'neonsprint_daily_best';
+  return {
+    enabled: !!(url && key),
+    clientId: cid,
+    submit(score) {
+      return req('neonsprint_scores', {
+        method: 'POST',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({ ...score, client_id: cid }),
+      });
+    },
+    async top(date, limit = 10) {
+      const r = await req(`${view}?select=client_id,player_name,time_ms,difficulty,color&track_date=eq.${date}&order=time_ms.asc,created_at.asc&limit=${limit}`);
+      return r.json();
+    },
+    async myBest(date) {
+      const r = await req(`${view}?select=time_ms&track_date=eq.${date}&client_id=eq.${cid}`);
+      const rows = await r.json();
+      return rows.length ? rows[0].time_ms : null;
+    },
+    async rankFor(date, timeMs) {
+      const r = await req(`${view}?select=client_id&track_date=eq.${date}&time_ms=lt.${timeMs}&limit=1`, { headers: { Prefer: 'count=exact' } });
+      const total = Number((r.headers.get('content-range') || '').split('/')[1]);
+      return Number.isFinite(total) ? total + 1 : null;
+    },
+  };
+})();
+
+function renderBoard(el, rows, emptyMsg) {
+  el.innerHTML = '';
+  if (!rows.length) { el.innerHTML = `<div class="msg">${emptyMsg}</div>`; return; }
+  rows.forEach((row, i) => {
+    const d = document.createElement('div');
+    d.className = 'row' + (row.client_id === Board.clientId ? ' me' : '');
+    d.innerHTML = '<span class="rank"></span><span class="dot"></span><span class="name"></span><span class="diff"></span><span class="time"></span>';
+    d.children[0].textContent = `#${i + 1}`;
+    d.children[1].style.background = (COLORS[row.color] || COLORS[0]).body;
+    d.children[2].textContent = row.player_name;
+    d.children[3].textContent = DIFF_LABEL[row.difficulty] || '';
+    d.children[4].textContent = fmtTime(row.time_ms / 1000);
+    el.appendChild(d);
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Track generation
 // ---------------------------------------------------------------------------
 function generateTrack(seed) {
@@ -177,6 +250,7 @@ const settings = {
   name: localStorage.getItem('neonsprint.name') || '',
   color: +(localStorage.getItem('neonsprint.color') || 0),
   difficulty: localStorage.getItem('neonsprint.diff') || 'normal',
+  trackMode: localStorage.getItem('neonsprint.track') || 'daily',
 };
 const record = JSON.parse(localStorage.getItem('neonsprint.record') || '{"races":0,"wins":0,"podiums":0}');
 
@@ -206,7 +280,8 @@ function makeRacer(opts) {
 }
 
 function newRace(withPlayer) {
-  const seed = window.__forceSeed ?? ((Math.random() * 1e9) | 0);
+  const daily = withPlayer && settings.trackMode === 'daily' ? todayUTC() : null;
+  const seed = window.__forceSeed ?? (daily ? dailySeed(daily) : (Math.random() * 1e9) | 0);
   const track = generateTrack(seed);
   const diff = DIFFICULTY[settings.difficulty] || DIFFICULTY.normal;
   const names = BOT_NAMES.slice().sort(() => Math.random() - 0.5);
@@ -227,7 +302,7 @@ function newRace(withPlayer) {
     racers.push(r);
   }
   race = {
-    seed, track, racers, mines: [],
+    seed, daily, track, racers, mines: [],
     time: 0, countdown: withPlayer ? 3.6 : 0.5, started: false,
     finishCount: 0, endTimer: -1, withPlayer,
   };
@@ -1138,6 +1213,51 @@ function showResults() {
     ol.appendChild(li);
   });
   setScreen('results');
+  submitDaily(me);
+}
+
+async function submitDaily(place) {
+  const el = $('#resultBoard');
+  const thisRace = race;
+  if (!race.daily || !Board.enabled || !player.finished) { el.classList.add('hidden'); return; }
+  el.classList.remove('hidden');
+  el.innerHTML = '<div class="msg">Posting your time to today\'s leaderboard…</div>';
+  const date = race.daily;
+  const timeMs = Math.round(player.time * 1000);
+  try {
+    await Board.submit({
+      track_date: date,
+      player_name: (settings.name || 'Racer').slice(0, 12),
+      time_ms: timeMs,
+      place,
+      difficulty: settings.difficulty,
+      color: settings.color,
+    });
+    const best = Math.min(timeMs, (await Board.myBest(date)) ?? timeMs);
+    const [rows, rank] = await Promise.all([Board.top(date, 10), Board.rankFor(date, best)]);
+    if (race !== thisRace || mode !== 'results') return;
+    const note = timeMs <= best ? 'New personal best today!' : `Your best today: ${fmtTime(best / 1000)}`;
+    el.innerHTML = `<h3>Daily top 10 · you're #${rank ?? '?'}</h3><div class="msg" style="padding:0 0 4px">${note}</div><div class="list"></div>`;
+    renderBoard(el.querySelector('.list'), rows, 'No times yet');
+    el.querySelector('.list').className = 'board';
+  } catch (err) {
+    console.warn(err);
+    if (race === thisRace) el.innerHTML = '<div class="msg">Couldn\'t reach the leaderboard. Your time wasn\'t posted.</div>';
+  }
+}
+
+async function openBoard() {
+  const date = todayUTC();
+  $('#boardOverlay').classList.remove('hidden');
+  $('#boardDate').textContent = `Daily challenge for ${date} (UTC) · new track every day`;
+  const list = $('#boardList');
+  list.innerHTML = '<div class="msg">Loading…</div>';
+  try {
+    renderBoard(list, await Board.top(date, 20), 'No times yet today. Be the first!');
+  } catch (err) {
+    console.warn(err);
+    list.innerHTML = '<div class="msg">Couldn\'t reach the leaderboard.</div>';
+  }
 }
 
 function goMenu() {
@@ -1181,6 +1301,19 @@ function buildMenu() {
       document.querySelectorAll('#difficulty button').forEach((x) => x.classList.toggle('on', x === b));
     };
   });
+  const syncTrack = () => {
+    document.querySelectorAll('#trackMode button').forEach((x) => x.classList.toggle('on', x.dataset.t === settings.trackMode));
+    $('#trackNote').textContent = settings.trackMode === 'daily'
+      ? `Same track for everyone today (resets 00:00 UTC)${Board.enabled ? ' · finish to post your time' : ''}`
+      : 'A brand-new track every race · not on the leaderboard';
+  };
+  document.querySelectorAll('#trackMode button').forEach((b) => {
+    b.onclick = () => { settings.trackMode = b.dataset.t; localStorage.setItem('neonsprint.track', b.dataset.t); syncTrack(); };
+  });
+  syncTrack();
+  $('#btnBoard').classList.toggle('hidden', !Board.enabled);
+  $('#btnBoard').onclick = openBoard;
+  $('#btnBoardClose').onclick = () => $('#boardOverlay').classList.add('hidden');
   $('#btnStart').onclick = startRace;
   $('#btnAgain').onclick = startRace;
   $('#btnMenu').onclick = goMenu;
@@ -1204,6 +1337,10 @@ function pressItem() { input.itemPressed = true; }
 window.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT') { if (e.code === 'Enter') startRace(); return; }
   const k = e.code;
+  if (!$('#boardOverlay').classList.contains('hidden')) {
+    if (k === 'Escape') $('#boardOverlay').classList.add('hidden');
+    return;
+  }
   if (k === 'Space' || k === 'ArrowUp' || k === 'KeyW') {
     e.preventDefault();
     if (mode === 'menu' && k === 'Space') { startRace(); return; }

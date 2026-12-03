@@ -317,3 +317,27 @@ kbd {
   .icon-btn.corner { top: 70px; bottom: auto; right: 12px; }
 }
 #itemIcon:empty { display: none; }
+
+/* ---------- Leaderboard ---------- */
+.note { color: var(--muted); font-size: 12px; min-height: 1em; }
+.board { display: flex; flex-direction: column; gap: 4px; }
+.board h3 { margin: 4px 0 2px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.12em; color: var(--muted); text-align: center; }
+.board .row {
+  display: grid;
+  grid-template-columns: 34px 12px 1fr auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 14px;
+  font-weight: 600;
+}
+.board .row.me { background: rgba(255, 255, 255, 0.14); outline: 1px solid rgba(255, 255, 255, 0.3); }
+.board .rank { font-weight: 900; font-style: italic; color: var(--muted); }
+.board .row:nth-child(-n+4) .rank { color: var(--gold); }
+.board .dot { width: 12px; height: 12px; border-radius: 4px; }
+.board .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board .diff { font-size: 11px; color: var(--muted); font-weight: 500; }
+.board .time { font-variant-numeric: tabular-nums; }
+.board .msg { text-align: center; color: var(--muted); font-size: 13px; padding: 8px; }
